@@ -1,6 +1,7 @@
 package com.winlator.runtime;
 
 import android.content.Context;
+import android.os.Environment;
 
 import com.winlator.box64.Box64Preset;
 import com.winlator.box64.Box64PresetManager;
@@ -18,7 +19,9 @@ import com.winlator.xenvironment.components.GuestProgramLauncherComponent;
 import com.winlator.xenvironment.components.SysVSharedMemoryComponent;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Map;
 
 /**
  * Console-only Windows runtime: glibc RootFS + Wine + Box64 WoW64 + Wine prefix.
@@ -56,8 +59,10 @@ public class WinlatorRuntime {
         if (external != null) {
             File externalDir = new File(external, "winlator-assets");
             if (hasRequiredAssets(externalDir)) return externalDir;
-            return externalDir;
         }
+        File sharedMedia = new File(Environment.getExternalStorageDirectory(), "Android/media/top.schlen.terminal/winlator-assets");
+        if (hasRequiredAssets(sharedMedia)) return sharedMedia;
+        if (external != null) return new File(external, "winlator-assets");
         return internal;
     }
 
@@ -225,6 +230,53 @@ public class WinlatorRuntime {
         }
         closeConsole();
         ProcessHelper.removeAllDebugCallbacks();
+    }
+
+    /** Start SysVSHM and a pipe-backed interactive box64 + wine process (used by companion bridge). */
+    public synchronized Process startProcess(Container container, String guestExecutable) throws IOException {
+        if (!isPrepared() || container == null) return null;
+        closeConsole();
+        ContainerManager manager = new ContainerManager(context);
+        manager.activateContainer(container);
+        rootFS.setWinePath("/opt/wine");
+
+        XEnvironment env = new XEnvironment(context, rootFS);
+        env.addComponent(new SysVSharedMemoryComponent(
+            UnixSocketConfig.create(getRootDir().getPath(), UnixSocketConfig.SYSVSHM_SERVER_PATH)
+        ));
+        env.startEnvironmentComponents();
+        consoleEnvironment = env;
+
+        File rootDir = getRootDir();
+        EnvVars envVars = new EnvVars(container.getEnvVars());
+        envVars.put("HOME", rootDir + RootFS.HOME_PATH);
+        envVars.put("USER", RootFS.USER);
+        envVars.put("TMPDIR", rootDir + "/tmp");
+        envVars.put("PATH", rootDir + rootFS.getWinePath() + "/bin:" + rootDir + "/usr/local/bin:" + rootDir + "/usr/bin");
+        envVars.put("LD_LIBRARY_PATH", rootFS.getLibDir().getPath());
+        envVars.put("BOX64_LD_LIBRARY_PATH", rootDir + "/lib/x86_64-linux-gnu");
+        envVars.put("ANDROID_SYSVSHM_SERVER", rootDir + UnixSocketConfig.SYSVSHM_SERVER_PATH);
+        envVars.put("WINEPREFIX", rootDir + RootFS.WINEPREFIX);
+        if (!envVars.has("WINEDEBUG")) envVars.put("WINEDEBUG", "-all");
+        envVars.put("BOX64_NOBANNER", "1");
+        envVars.put("BOX64_DYNAREC", "1");
+        envVars.put("BOX64_DYNAREC_MISSING", "1");
+        envVars.put("BOX64_UNITYPLAYER", "0");
+        envVars.put("BOX64_DYNACACHE", "0");
+        envVars.putAll(Box64PresetManager.getEnvVars(context, container.getBox64Preset()));
+        envVars.put("BOX64_RCFILE", new File(rootDir, "/etc/config.box64rc").getPath());
+
+        ProcessBuilder builder = new ProcessBuilder("/system/bin/sh", "-c",
+            rootDir + "/usr/local/bin/box64 " + guestExecutable);
+        builder.directory(rootDir);
+        builder.redirectErrorStream(true);
+        Map<String, String> environment = builder.environment();
+        environment.clear();
+        for (String item : envVars.toStringArray()) {
+            int index = item.indexOf('=');
+            if (index > 0) environment.put(item.substring(0, index), item.substring(index + 1));
+        }
+        return builder.start();
     }
 
     /** Start SysVSHM and build an environment-prefixed box64 + wine command for ST PTY. */
