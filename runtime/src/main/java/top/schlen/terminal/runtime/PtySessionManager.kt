@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Shundebo
+// SPDX-License-Identifier: Apache-2.0
+
+package top.schlen.terminal.runtime
+
+import android.os.RemoteException
+import top.schlen.terminal.ipc.IRuntimeCallback
+import top.schlen.terminal.ipc.OutputBatchDto
+import top.schlen.terminal.native_runtime.PtyNative
+import java.io.File
+import android.util.Log
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class PtySessionManager {
+    private val native = PtyNative.instance
+    private val ptyId = AtomicInteger(-1)
+    private val sequence = AtomicLong(0)
+    private val callbacks = CopyOnWriteArrayList<Pair<String, IRuntimeCallback>>()
+
+    private val outputCallback = PtyNative.OutputCallback { bytes ->
+        val start = sequence.getAndAdd(bytes.size.toLong())
+        val batch = OutputBatchDto(
+            "pty-main",
+            start,
+            start + bytes.size,
+            System.currentTimeMillis(),
+            bytes,
+            false,
+        )
+        callbacks.forEach { (_, callback) ->
+            try {
+                callback.onOutputBatch(batch)
+            } catch (_: RemoteException) {
+                callbacks.removeAll { it.second == callback }
+            } catch (_: Exception) {
+                callbacks.removeAll { it.second == callback }
+            }
+        }
+    }
+
+    var nativeLibraryDir: String? = null
+    var rootfsPath: String? = null
+
+    fun open(command: String = "/system/bin/sh -i"): Boolean {
+        close()
+        val actualCommand = buildContainerCommand(command)
+        Log.i("SchlenPty", "open command=$actualCommand")
+        val id = native.nativeOpen(actualCommand, outputCallback)
+        return if (id >= 0) {
+            ptyId.set(id)
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun buildContainerCommand(fallback: String): String {
+        val root = rootfsPath ?: return fallback
+        val libDir = nativeLibraryDir ?: return fallback
+        val proot = File(libDir, "libproot.so")
+        val loader = File(libDir, "libproot_loader.so")
+        val sh = File(root, "bin/sh")
+        val shPresent = sh.exists() || java.nio.file.Files.isSymbolicLink(sh.toPath())
+        Log.i("SchlenPty", "container check proot=${proot.exists()} path=${proot.absolutePath} sh=$shPresent loader=${loader.exists()}")
+        if (!proot.exists() || !shPresent) return fallback
+        val loaderEnv = if (loader.exists()) "PROOT_LOADER=${loader.absolutePath} " else ""
+        val env = "HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin USER=root LOGNAME=root "
+        return "$env$loaderEnv${proot.absolutePath} -r ${File(root).absolutePath} -b /proc -0 /bin/sh -i"
+    }
+
+    fun write(bytes: ByteArray) {
+        val id = ptyId.get()
+        if (id >= 0 && bytes.isNotEmpty()) native.nativeWrite(id, bytes)
+    }
+
+    fun resize(columns: Int, rows: Int) {
+        val id = ptyId.get()
+        if (id >= 0) native.nativeResize(id, columns, rows)
+    }
+
+    fun close() {
+        val id = ptyId.getAndSet(-1)
+        if (id >= 0) native.nativeClose(id)
+    }
+
+    fun register(clientToken: String, callback: IRuntimeCallback) {
+        unregister(clientToken)
+        callbacks.add(clientToken to callback)
+    }
+
+    fun unregister(clientToken: String) {
+        callbacks.removeAll { it.first == clientToken }
+    }
+
+    fun replay(fromSequence: Long) {
+        // First milestone keeps the short-term output window in vtfx session memory.
+        // A client that detects a gap calls syncRuntimeState and recreates the view.
+        callbacks.forEach { (_, callback) ->
+            try {
+                callback.onError(
+                    top.schlen.terminal.ipc.RuntimeErrorDto(
+                        "REPLAY_NOT_IMPLEMENTED",
+                        "Runtime replay cache is not implemented yet",
+                        "session",
+                        "pty-main",
+                        System.currentTimeMillis(),
+                    ),
+                )
+            } catch (_: RemoteException) {
+            }
+        }
+    }
+}

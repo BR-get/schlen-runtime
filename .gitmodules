@@ -1,0 +1,8 @@
+[submodule "third_party/proot"]
+	path = third_party/proot
+	url = https://github.com/BR-get/proot.git
+	branch = schlen/main
+[submodule "third_party/talloc"]
+	path = third_party/talloc
+	url = https://github.com/BR-get/talloc.git
+	branch = schlen/main
