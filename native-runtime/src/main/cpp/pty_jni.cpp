@@ -82,7 +82,7 @@ void* reader_loop(void* arg) {
     }
 
     if (session->child > 0) {
-        kill(session->child, SIGHUP);
+        kill(-session->child, SIGHUP);
     }
     session->vm->DetachCurrentThread();
     return nullptr;
@@ -96,7 +96,11 @@ void close_session_locked(jint id, std::shared_ptr<Session>& session) {
         session->master = -1;
     }
     if (session->child > 0) {
-        kill(session->child, SIGTERM);
+        // forkpty makes the child a session/process-group leader; shell -c may
+        // spawn the real runtime process (for example QEMU) in the same group.
+        kill(-session->child, SIGTERM);
+        usleep(200 * 1000);
+        kill(-session->child, SIGKILL);
         int status = 0;
         waitpid(session->child, &status, WNOHANG);
         session->child = -1;
