@@ -25,6 +25,7 @@ dependencies {
     implementation("top.schlen.terminal:plugin-host")
     implementation("top.schlen.terminal:shizuku-bridge")
     implementation(project(":native-runtime"))
+    implementation(project(":winlator-runtime"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.commons.compress)
 

@@ -27,6 +27,7 @@ include(":runtime")
 include(":runtime-qemu")
 include(":native-runtime")
 include(":credential-store")
+include(":winlator-runtime")
 
 includeBuild("../schlen-runtime-api") {
     dependencySubstitution {

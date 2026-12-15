@@ -44,8 +44,16 @@ class PtySessionManager {
     var rootfsPath: String? = null
 
     fun open(command: String = "/system/bin/sh -i"): Boolean {
+        return openInternal(buildContainerCommand(command))
+    }
+
+    /** Open a raw command without wrapping it in the PRoot container shell (used by Windows Runtime). */
+    fun openRaw(command: String): Boolean {
+        return openInternal(command)
+    }
+
+    private fun openInternal(actualCommand: String): Boolean {
         close()
-        val actualCommand = buildContainerCommand(command)
         Log.i("SchlenPty", "open command=$actualCommand")
         val id = native.nativeOpen(actualCommand, outputCallback)
         return if (id >= 0) {

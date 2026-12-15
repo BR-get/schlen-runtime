@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
 class RuntimeServiceStub(private val application: android.app.Application) : IRuntimeService.Stub() {
     private val stateVersion = AtomicLong(0)
     private val assets = AssetStore.get(application)
+    private val windows = WindowsRuntimeManager(application, assets)
     private val pty = PtySessionManager()
     private val qemu = QemuSessionManager(application, assets)
     private val defaultRootfs = AlpineRootfsManager(application)
@@ -173,6 +174,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
             qemu.close()
             qemuActive = false
         }
+        windows.closeConsole()
         val installed = defaultRootfs.install(MirrorRegistry.defaultOrder.map { it.alpineBaseUrl })
         if (installed) {
             defaultRootfs.ensureRuntimeConfig()
@@ -189,6 +191,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
 
     override fun openQemuSession(instanceId: String?): OperationHandle {
         val op = operations.create("openQemuSession", "session", instanceId ?: "qemu-default")
+        windows.closeConsole()
         qemuActive = true
         pty.close()
         ptyOpen = false
@@ -205,6 +208,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
         val wasQemu = qemuActive
         val wasPty = ptyOpen
         pty.close()
+        windows.closeConsole()
         ptyOpen = false
         qemu.close()
         qemuActive = false
@@ -471,6 +475,29 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
             "removed $removed cached files"
         }
 
+    override fun prepareWindowsRuntime(): OperationHandle =
+        launch("prepareWindowsRuntime", "windows", "runtime") {
+            windows.prepare { progress ->
+                currentOperationId?.let {
+                    operations.progress(it, progress.percent, "${progress.fileName} ${progress.bytesDownloaded}/${progress.totalBytes}")
+                }
+            }.getOrThrow()
+        }
+
+    override fun openWindowsConsole(guestExecutable: String?): OperationHandle =
+        launch("openWindowsConsole", "windows", "console") {
+            if (qemuActive) {
+                qemu.close()
+                qemuActive = false
+            }
+            val command = guestExecutable?.takeIf { it.isNotBlank() } ?: "wine cmd"
+            val result = windows.openConsole(pty, command).getOrThrow()
+            ptyOpen = true
+            activeInstanceId = "windows-default"
+            stateVersion.incrementAndGet()
+            result
+        }
+
     override fun getRuntimeOverview(): String {
         val root = JSONObject()
         val instArray = JSONArray()
@@ -518,6 +545,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
         root.put("assets", runCatching { assets.statusJson() }.getOrElse { error ->
             JSONObject().put("error", error.message ?: error.javaClass.simpleName)
         })
+        root.put("windowsRuntime", windows.statusJson())
         root.put("activeInstanceId", activeId)
         root.put("qemuActive", qemuActive)
         root.put("stateVersion", stateVersion.get())

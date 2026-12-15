@@ -22,3 +22,9 @@ path = ["third_party/talloc/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Samba/talloc contributors; see third_party/talloc/LICENSE"
 SPDX-License-Identifier = "LGPL-3.0-only"
+
+[[annotations]]
+path = ["winlator-runtime/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Winlator contributors; see winlator-runtime/LICENSE"
+SPDX-License-Identifier = "LGPL-2.1-only"
