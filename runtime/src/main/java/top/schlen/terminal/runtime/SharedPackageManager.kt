@@ -27,6 +27,7 @@ class SharedPackageManager(
 ) {
     private val prootRunner = ProotCommandRunner(nativeLibraryDir)
     private val qemuControl = QemuGuestControl(context)
+    private val assets = AssetStore.get(context)
 
     val catalog: List<BundledAgentPackage> = listOf(
         BundledAgentPackage(
@@ -86,8 +87,9 @@ class SharedPackageManager(
         if (!rootfs.isDirectory) return Result.failure(IllegalStateException("PRoot rootfs not installed"))
         val installDir = File(rootfs, "root/.schlen-install").apply { mkdirs() }
         val staged = File(installDir, pkg.artifact)
+        val cached = assets.ensureArtifact("agent-packages", pkg.artifact).getOrElse { return Result.failure(it) }
         runCatching {
-            context.assets.open(pkg.artifact).use { input ->
+            cached.inputStream().use { input ->
                 staged.outputStream().use { output -> input.copyTo(output) }
             }
         }.onFailure { return Result.failure(it) }
@@ -117,8 +119,9 @@ class SharedPackageManager(
         if (!qemuRunning) return Result.failure(IllegalStateException("start QEMU before installing packages into the guest"))
         val share = qemuControl.shareDir
         val staged = File(share, pkg.artifact)
+        val cached = assets.ensureArtifact("agent-packages", pkg.artifact).getOrElse { return Result.failure(it) }
         runCatching {
-            context.assets.open(pkg.artifact).use { input ->
+            cached.inputStream().use { input ->
                 staged.outputStream().use { output -> input.copyTo(output) }
             }
             staged.setReadable(true, false)

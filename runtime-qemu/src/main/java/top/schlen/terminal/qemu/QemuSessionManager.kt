@@ -10,6 +10,7 @@ import top.schlen.terminal.ipc.IRuntimeCallback
 import top.schlen.terminal.ipc.OutputBatchDto
 import top.schlen.terminal.native_runtime.PtyNative
 import top.schlen.terminal.runtime.api.Architecture
+import top.schlen.terminal.runtime.api.AssetAccess
 import top.schlen.terminal.runtime.api.FileShareMode
 import top.schlen.terminal.runtime.api.InstanceSpec
 import top.schlen.terminal.runtime.api.QemuCommandBuilder
@@ -22,7 +23,10 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-class QemuSessionManager(private val context: Context) {
+class QemuSessionManager(
+    private val context: Context,
+    private val assets: AssetAccess,
+) {
     private val native = PtyNative.instance
     private val ptyId = AtomicInteger(-1)
     private val sequence = AtomicLong(0)
@@ -54,15 +58,16 @@ class QemuSessionManager(private val context: Context) {
         }
         return try {
             val images = File(context.filesDir, "qemu").apply { mkdirs() }
+            val assetVersion = assets.groupVersion("qemu-guest") ?: ASSET_VERSION
             val marker = File(images, ".asset-version")
-            if (marker.takeIf { it.exists() }?.readText()?.trim() != ASSET_VERSION) {
+            if (marker.takeIf { it.exists() }?.readText()?.trim() != assetVersion) {
                 images.listFiles()?.forEach { it.deleteRecursively() }
                 images.mkdirs()
             }
             val kernel = copyAsset("vmlinuz-virt", File(images, "vmlinuz-virt"))
             val initrd = copyAsset("initramfs-virt", File(images, "initramfs-virt"))
             val templateDisk = copyAsset("alpine-root.qcow2", File(images, "alpine-root.qcow2"))
-            if (marker.readTextOrNull()?.trim() != ASSET_VERSION) marker.writeText(ASSET_VERSION)
+            if (marker.readTextOrNull()?.trim() != assetVersion) marker.writeText(assetVersion)
             val disk = if (diskOverride == null || diskOverride.absolutePath == templateDisk.absolutePath) {
                 templateDisk
             } else {
@@ -142,10 +147,11 @@ class QemuSessionManager(private val context: Context) {
 
     private fun copyAsset(name: String, dest: File): File {
         if (dest.exists() && dest.length() > 0) return dest
-        context.assets.open(name).use { input ->
+        val cached = assets.ensureArtifact("qemu-guest", name).getOrThrow()
+        cached.inputStream().use { input ->
             FileOutputStream(dest).use { output -> input.copyTo(output) }
         }
-        Log.i("SchlenQemu", "asset ready $name bytes=${dest.length()}")
+        Log.i("SchlenQemu", "asset ready $name bytes=${dest.length()} cached=${cached.absolutePath}")
         return dest
     }
 
@@ -154,7 +160,7 @@ class QemuSessionManager(private val context: Context) {
     private fun File.readTextOrNull(): String? = if (exists()) readText() else null
 
     companion object {
-        private const val ASSET_VERSION = "17"
+        private const val ASSET_VERSION = "2026.12.15-assets.1"
     }
 }
 

@@ -17,8 +17,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 class RuntimeServiceStub(private val application: android.app.Application) : IRuntimeService.Stub() {
     private val stateVersion = AtomicLong(0)
+    private val assets = AssetStore.get(application)
     private val pty = PtySessionManager()
-    private val qemu = QemuSessionManager(application)
+    private val qemu = QemuSessionManager(application, assets)
     private val defaultRootfs = AlpineRootfsManager(application)
     @Volatile
     private var qemuActive = false
@@ -76,7 +77,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
 
     private fun buildRuntimeCapabilities() = RuntimeCapabilities(
         android.os.Bundle(),
-        listOf("open-shell", "system-pty", "install-agent-package", "config-projection", "ssh-routes", "snapshots", "session-migration"),
+        listOf("open-shell", "system-pty", "install-agent-package", "config-projection", "ssh-routes", "snapshots", "session-migration", "asset-manifest"),
         emptyList<String>(),
         64 * 1024,
         64 * 1024,
@@ -399,15 +400,17 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
                 var status = ""
                 if (!File(rootfs, "usr/sbin/sshd").exists()) {
                     val pkgDir = File(rootfs, "root/.schlen-openssh").apply { mkdirs() }
-                    val apkFiles = runCatching { application.assets.list("openssh")?.filter { it.endsWith(".apk") } ?: emptyList() }
-                        .getOrDefault(emptyList())
-                    apkFiles.forEach { name ->
+                    val cachedApks = assets.ensureGroup("openssh-offline") { progress ->
+                        currentOperationId?.let { operations.progress(it, progress.percent, "openssh ${progress.fileName}") }
+                    }.getOrElse { throw it }
+                    cachedApks.forEach { cached ->
                         runCatching {
-                            application.assets.open("openssh/$name").use { input ->
-                                File(pkgDir, name).outputStream().use { output -> input.copyTo(output) }
+                            cached.inputStream().use { input ->
+                                File(pkgDir, cached.name).outputStream().use { output -> input.copyTo(output) }
                             }
                         }
                     }
+                    val apkFiles = cachedApks.map { it.name }
                     val install = if (apkFiles.isNotEmpty()) {
                         prootRunner.run(
                             rootfs,
@@ -436,6 +439,37 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
             }
         }
     }
+
+    override fun ensureAssetGroup(groupId: String?): OperationHandle {
+        val id = groupId?.takeIf { it.isNotBlank() } ?: return stubOperation()
+        return launch("ensureAssetGroup", "assets", id) {
+            val progressCallback: (top.schlen.terminal.runtime.api.AssetProgress) -> Unit = { progress ->
+                currentOperationId?.let {
+                    operations.progress(it, progress.percent, "${progress.fileName} ${progress.bytesDownloaded}/${progress.totalBytes}")
+                }
+            }
+            val files = if (id == "all") {
+                assets.loadManifest().groups.flatMap { group ->
+                    assets.ensureGroup(group.id, progressCallback).getOrThrow()
+                }
+            } else {
+                assets.ensureGroup(id, progressCallback).getOrThrow()
+            }
+            "verified ${files.size} artifacts in $id"
+        }
+    }
+
+    override fun refreshAssetManifest(): OperationHandle =
+        launch("refreshAssetManifest", "assets", "manifest") {
+            val manifest = assets.refreshManifest().getOrThrow()
+            "manifest ${manifest.assetSetVersion} (${manifest.releaseTag}) with ${manifest.groups.size} groups"
+        }
+
+    override fun clearAssetCache(groupId: String?): OperationHandle =
+        launch("clearAssetCache", "assets", groupId ?: "all") {
+            val removed = assets.clearGroup(groupId)
+            "removed $removed cached files"
+        }
 
     override fun getRuntimeOverview(): String {
         val root = JSONObject()
@@ -481,6 +515,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
                 put("timestampMs", sample.timestampMs)
             })
         }
+        root.put("assets", assets.statusJson())
         root.put("activeInstanceId", activeId)
         root.put("qemuActive", qemuActive)
         root.put("stateVersion", stateVersion.get())
