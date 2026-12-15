@@ -127,6 +127,9 @@ class AssetStore private constructor(context: Context) : AssetAccess {
             }
             runCatching { target.delete() }
             runCatching { marker.delete() }
+        } else if (target.exists()) {
+            runCatching { target.delete() }
+            runCatching { marker.delete() }
         }
 
         target.parentFile?.mkdirs()

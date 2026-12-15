@@ -515,7 +515,9 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
                 put("timestampMs", sample.timestampMs)
             })
         }
-        root.put("assets", assets.statusJson())
+        root.put("assets", runCatching { assets.statusJson() }.getOrElse { error ->
+            JSONObject().put("error", error.message ?: error.javaClass.simpleName)
+        })
         root.put("activeInstanceId", activeId)
         root.put("qemuActive", qemuActive)
         root.put("stateVersion", stateVersion.get())
