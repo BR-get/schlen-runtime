@@ -44,21 +44,42 @@ class AssetStore private constructor(context: Context) : AssetAccess {
     @Synchronized
     fun loadManifest(): AssetManifest {
         cachedManifest?.let { return it }
+        val bundledText = appContext.assets.open(BUNDLED_MANIFEST_ASSET).bufferedReader().use { it.readText() }
+        val bundled = AssetManifestParser.parse(bundledText)
         val fromCache = manifestCache.takeIf { it.isFile }?.let { file ->
             runCatching { AssetManifestParser.parse(file.readText()) }.onFailure {
                 Log.w(TAG, "ignoring invalid cached manifest: ${it.message}")
             }.getOrNull()
         }
-        if (fromCache != null) {
+        if (fromCache != null && compareVersions(fromCache.assetSetVersion, bundled.assetSetVersion) >= 0) {
             manifestOrigin = "cached"
             cachedManifest = fromCache
             return fromCache
         }
-        val bundled = appContext.assets.open(BUNDLED_MANIFEST_ASSET).bufferedReader().use { it.readText() }
-        val parsed = AssetManifestParser.parse(bundled)
+        if (fromCache != null) {
+            // A new APK bundles a newer asset set; drop the stale remote cache.
+            runCatching { manifestCache.delete() }
+        }
         manifestOrigin = "bundled"
-        cachedManifest = parsed
-        return parsed
+        cachedManifest = bundled
+        return bundled
+    }
+
+    private fun compareVersions(left: String, right: String): Int {
+        val leftParts = left.split("-assets.").firstOrNull()?.split(".", "-") ?: left.split(".", "-")
+        val rightParts = right.split("-assets.").firstOrNull()?.split(".", "-") ?: right.split(".", "-")
+        val size = maxOf(leftParts.size, rightParts.size)
+        for (i in 0 until size) {
+            val a = leftParts.getOrNull(i)?.toIntOrNull()
+            val b = rightParts.getOrNull(i)?.toIntOrNull()
+            if (a != null && b != null) {
+                if (a != b) return a.compareTo(b)
+            } else {
+                val c = leftParts.getOrNull(i).orEmpty().compareTo(rightParts.getOrNull(i).orEmpty())
+                if (c != 0) return c
+            }
+        }
+        return left.compareTo(right)
     }
 
     fun refreshManifest(): Result<AssetManifest> = runCatching {
