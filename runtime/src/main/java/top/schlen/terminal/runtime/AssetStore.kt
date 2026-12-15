@@ -121,7 +121,7 @@ class AssetStore private constructor(context: Context) : AssetAccess {
                 return target
             }
             if (sha256(target).equals(artifact.sha256, ignoreCase = true)) {
-                writeMarker(marker, artifact.sha256)
+                writeMarker(marker, artifact, target)
                 publish(groupId, artifact, artifact.sizeBytes, AssetDownloadState.VERIFIED, null, onProgress)
                 return target
             }
@@ -225,7 +225,7 @@ class AssetStore private constructor(context: Context) : AssetAccess {
                 throw IOException("sha256 mismatch for ${artifact.fileName}: expected=${artifact.sha256} actual=$actual")
             }
             moveReplace(part, target)
-            writeMarker(marker, artifact.sha256)
+            writeMarker(marker, artifact, target)
         } finally {
             connection.disconnect()
         }
@@ -233,7 +233,7 @@ class AssetStore private constructor(context: Context) : AssetAccess {
 
     fun clearGroup(groupId: String?): Int {
         val manifest = loadManifest()
-        val groups = if (groupId.isNullOrBlank()) {
+        val groups = if (groupId.isNullOrBlank() || groupId.equals("all", ignoreCase = true)) {
             manifest.groups.map { it.id }
         } else {
             listOfNotNull(manifest.group(groupId)?.id ?: groupId.takeIf { it.isNotBlank() })
@@ -361,17 +361,22 @@ class AssetStore private constructor(context: Context) : AssetAccess {
 
     private fun markerFile(target: File): File = File(target.parentFile, target.name + ".sha256")
 
-    private fun writeMarker(marker: File, sha256: String) {
+    private fun writeMarker(marker: File, artifact: AssetArtifact, target: File) {
         marker.parentFile?.mkdirs()
         val tmp = File(marker.parentFile, marker.name + ".part")
-        tmp.writeText(sha256.lowercase())
+        tmp.writeText("${artifact.sha256.lowercase()}\n${target.length()}\n${target.lastModified()}\n")
         moveReplace(tmp, marker)
     }
 
     private fun isFastVerified(target: File, artifact: AssetArtifact): Boolean {
         if (!target.isFile || target.length() != artifact.sizeBytes) return false
         val marker = markerFile(target)
-        return marker.isFile && marker.readText().trim().equals(artifact.sha256, ignoreCase = true)
+        if (!marker.isFile) return false
+        val lines = runCatching { marker.readLines() }.getOrNull() ?: return false
+        if (lines.size < 3) return false
+        return lines[0].trim().equals(artifact.sha256, ignoreCase = true) &&
+            lines[1].trim().toLongOrNull() == target.length() &&
+            lines[2].trim().toLongOrNull() == target.lastModified()
     }
 
     private fun stateKey(groupId: String, artifact: AssetArtifact): String = "$groupId/${artifact.id}"
