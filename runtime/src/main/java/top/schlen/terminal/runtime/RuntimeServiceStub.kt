@@ -40,6 +40,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
     private val nativeLibraryDir = application.applicationInfo.nativeLibraryDir
     private val prootRunner = ProotCommandRunner(nativeLibraryDir)
     private val packages = SharedPackageManager(application, nativeLibraryDir, defaultRootfs.path())
+    private val plugins = PluginServiceManager(application, nativeLibraryDir)
     private val migrationExecutor = SessionMigrationExecutor(application)
     private val credentialStore = AndroidKeystoreCredentialStore(application)
     private val agentSessions = AgentSessionStore(application)
@@ -78,7 +79,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
 
     private fun buildRuntimeCapabilities() = RuntimeCapabilities(
         android.os.Bundle(),
-        listOf("open-shell", "system-pty", "install-agent-package", "config-projection", "ssh-routes", "snapshots", "session-migration", "asset-manifest"),
+        listOf("open-shell", "system-pty", "install-agent-package", "config-projection", "ssh-routes", "snapshots", "session-migration", "asset-manifest", "plugin-runtime"),
         emptyList<String>(),
         64 * 1024,
         64 * 1024,
@@ -498,6 +499,20 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
             result
         }
 
+    override fun startPlugin(pluginId: String?): OperationHandle {
+        val id = pluginId?.trim().orEmpty()
+        if (id.isEmpty()) return stubOperation()
+        return launch("startPlugin", "plugins", id) { plugins.start(id) }
+    }
+
+    override fun stopPlugin(pluginId: String?): OperationHandle {
+        val id = pluginId?.trim().orEmpty()
+        if (id.isEmpty()) return stubOperation()
+        return launch("stopPlugin", "plugins", id) { plugins.stop(id) }
+    }
+
+    override fun getPluginRuntimeStatus(): String = plugins.statusJson().toString()
+
     override fun getRuntimeOverview(): String {
         val root = JSONObject()
         val instArray = JSONArray()
@@ -546,6 +561,7 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
             JSONObject().put("error", error.message ?: error.javaClass.simpleName)
         })
         root.put("windowsRuntime", windows.statusJson())
+        root.put("plugins", plugins.statusJson())
         root.put("activeInstanceId", activeId)
         root.put("qemuActive", qemuActive)
         root.put("stateVersion", stateVersion.get())
