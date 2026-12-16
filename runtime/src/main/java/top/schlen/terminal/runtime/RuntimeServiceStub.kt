@@ -192,15 +192,18 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
 
     override fun openQemuSession(instanceId: String?): OperationHandle {
         val op = operations.create("openQemuSession", "session", instanceId ?: "qemu-default")
-        windows.closeConsole()
-        qemuActive = true
-        pty.close()
-        ptyOpen = false
-        activeInstanceId = "qemu-default"
-        val ok = qemu.open()
-        instances.updateStatus("qemu-default", if (ok) "ready" else "error")
-        operations.complete(op.id, if (ok) "QEMU session opened" else "QEMU open failed")
-        stateVersion.incrementAndGet()
+        executor.execute {
+            windows.closeConsole()
+            qemuActive = true
+            pty.close()
+            ptyOpen = false
+            activeInstanceId = "qemu-default"
+            val ok = runCatching { qemu.open() }.getOrDefault(false)
+            if (!ok) qemuActive = false
+            instances.updateStatus("qemu-default", if (ok) "ready" else "error")
+            operations.complete(op.id, if (ok) "QEMU session opened" else "QEMU open failed")
+            stateVersion.incrementAndGet()
+        }
         return OperationHandle(op.id)
     }
 
@@ -321,15 +324,15 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
                     }
                 }
                 qemuControl.run(
-                    "mkdir -p /root/.schlen && cp /mnt/schlenctl/provider.env /root/.schlen/provider.env && chmod 600 /root/.schlen/provider.env" +
+                    "mkdir -p /root/.schlen /root/.grok && cp /mnt/schlenctl/provider.env /root/.schlen/provider.env && chmod 600 /root/.schlen/provider.env" +
                         (if (opencode != null) " && cp /mnt/schlenctl/opencode-provider.json /root/.schlen/opencode-provider.json" else "") +
-                        (if (grok != null) " && cp /mnt/schlenctl/grok-provider.toml /root/.schlen/grok-provider.toml" else ""),
+                        (if (grok != null) " && cp /mnt/schlenctl/grok-provider.toml /root/.grok/config.toml" else ""),
                     30_000L,
                 ).getOrThrow()
                 files.keys.forEach { name -> runCatching { File(share, name).delete() } }
                 written += "/root/.schlen/provider.env"
                 if (opencode != null) written += "/root/.schlen/opencode-provider.json"
-                if (grok != null) written += "/root/.schlen/grok-provider.toml"
+                if (grok != null) written += "/root/.grok/config.toml"
                 "configured ${spec.envVar} for QEMU guest: ${written.joinToString(",")}"
             } else {
                 val rootfs = inst?.rootfsPath ?: defaultRootfs.path()
@@ -346,10 +349,11 @@ class RuntimeServiceStub(private val application: android.app.Application) : IRu
                     written += "/root/.schlen/opencode-provider.json"
                 }
                 if (grok != null) {
-                    val f = File(dir, "grok-provider.toml")
+                    val grokDir = File(rootfs, "root/.grok").apply { mkdirs() }
+                    val f = File(grokDir, "config.toml")
                     f.writeText(grok)
                     f.setReadable(true, true)
-                    written += "/root/.schlen/grok-provider.toml"
+                    written += "/root/.grok/config.toml"
                 }
                 "configured ${spec.envVar} for $id: ${written.joinToString(",")}"
             }
