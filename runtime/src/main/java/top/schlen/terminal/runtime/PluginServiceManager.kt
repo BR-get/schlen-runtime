@@ -147,15 +147,25 @@ class PluginServiceManager(
 
     private fun collectDescendantPids(pid: Int, out: MutableList<Int>) {
         runCatching {
-            val children = File("/proc/$pid/task/$pid/children")
-            if (!children.isFile) return@runCatching
-            val text = children.readText().trim()
-            if (text.isEmpty()) return@runCatching
-            text.split(Regex("\\s+")).forEach { token ->
-                val child = token.toIntOrNull() ?: return@forEach
-                out += child
-                collectDescendantPids(child, out)
+            val seen = out.toMutableSet()
+            fun addChildren(parent: Int) {
+                val procDirs = File("/proc").listFiles() ?: return
+                for (dir in procDirs) {
+                    val childPid = dir.name.toIntOrNull() ?: continue
+                    if (childPid in seen) continue
+                    val statText = runCatching { File(dir, "stat").readText() }.getOrNull() ?: continue
+                    val close = statText.lastIndexOf(')')
+                    if (close < 0) continue
+                    val fields = statText.substring(close + 1).trim().split(Regex("\\s+"))
+                    val ppid = fields.getOrNull(1)?.toIntOrNull() ?: continue
+                    if (ppid == parent) {
+                        seen += childPid
+                        out += childPid
+                        addChildren(childPid)
+                    }
+                }
             }
+            addChildren(pid)
         }
     }
 
